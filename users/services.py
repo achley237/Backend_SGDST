@@ -69,11 +69,10 @@ def get_profil_serialise(user: Utilisateur) -> dict:
 def url_redirection_par_role(role: str) -> str:
     """
     Retourne la route frontend cible selon le rôle.
-    Correspond au diagramme de séquence 'Redirection selon rôle'.
     """
     routes = {
-        Utilisateur.Role.ADMIN:        '/admin/dashboard',
-        Utilisateur.Role.GESTIONNAIRE: '/gestionnaire/dashboard',
+        Utilisateur.Role.ADMIN:        '/admin/tableau-de-bord',
+        Utilisateur.Role.GESTIONNAIRE: '/admin/tableau-de-bord',
         Utilisateur.Role.CLIENT:       '/client/mon-dossier',
     }
-    return routes.get(role, '/login')
+    return routes.get(role, '/connexion')

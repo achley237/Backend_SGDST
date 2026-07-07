@@ -208,23 +208,27 @@ class LoginSerializer(serializers.Serializer):
 
 # ─────────────────────────────────────────────
 #  Serializers de réponse (lecture seule)
+#  ⚠️ CORRECTION : ajout du champ 'role' partout — il manquait
+#  sur ClientReadSerializer, GestionnaireReadSerializer et
+#  AdministrateurReadSerializer, ce qui empêchait le frontend
+#  de récupérer le rôle de l'utilisateur connecté.
 # ─────────────────────────────────────────────
 class ClientReadSerializer(serializers.ModelSerializer):
     class Meta:
         model  = Client
-        fields = ['id', 'nom', 'prenom', 'email', 'telephone', 'adresse', 'pays', 'date_creation']
+        fields = ['id', 'nom', 'prenom', 'email', 'role', 'telephone', 'adresse', 'pays', 'date_creation']
 
 
 class GestionnaireReadSerializer(serializers.ModelSerializer):
     class Meta:
         model  = Gestionnaire
-        fields = ['id', 'nom', 'prenom', 'email', 'telephone', 'date_creation']
+        fields = ['id', 'nom', 'prenom', 'email', 'role', 'telephone', 'date_creation']
 
 
 class AdministrateurReadSerializer(serializers.ModelSerializer):
     class Meta:
         model  = Administrateur
-        fields = ['id', 'nom', 'prenom', 'email', 'creer_compte', 'configurer', 'date_creation']
+        fields = ['id', 'nom', 'prenom', 'email', 'role', 'creer_compte', 'configurer', 'date_creation']
 
 
 # Serializer générique pour la réponse login (indépendant du rôle)
@@ -238,10 +242,6 @@ class UtilisateurReadSerializer(serializers.ModelSerializer):
 #  LISTE — Admin : tous les utilisateurs
 # ─────────────────────────────────────────────
 class UtilisateurListSerializer(serializers.ModelSerializer):
-    """
-    Sérialiseur de liste complet pour l'Administrateur.
-    Expose le statut est_active et la date de création pour chaque utilisateur.
-    """
     nom_complet = serializers.SerializerMethodField()
 
     class Meta:
@@ -256,10 +256,6 @@ class UtilisateurListSerializer(serializers.ModelSerializer):
 
 
 class ClientListSerializer(serializers.ModelSerializer):
-    """
-    Sérialiseur de liste des Clients pour le Gestionnaire (et l'Admin).
-    Inclut les champs métier (telephone, pays) utiles à l'opérationnel.
-    """
     nom_complet = serializers.SerializerMethodField()
 
     class Meta:
@@ -275,9 +271,6 @@ class ClientListSerializer(serializers.ModelSerializer):
 
 
 class GestionnaireListSerializer(serializers.ModelSerializer):
-    """
-    Sérialiseur de liste des Gestionnaires pour l'Admin uniquement.
-    """
     nom_complet = serializers.SerializerMethodField()
 
     class Meta:
@@ -296,10 +289,6 @@ class GestionnaireListSerializer(serializers.ModelSerializer):
 #  TOGGLE ACTIVATION — Admin uniquement
 # ─────────────────────────────────────────────
 class ToggleActivationSerializer(serializers.Serializer):
-    """
-    Body optionnel pour l'activation/désactivation.
-    Si est_active n'est pas fourni, la vue bascule automatiquement l'état actuel.
-    """
     est_active = serializers.BooleanField(
         required=False,
         help_text="true = activer, false = désactiver. Omis = bascule automatique."
