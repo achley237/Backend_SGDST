@@ -1,5 +1,6 @@
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
 from django.db import models
+from cloudinary.models import CloudinaryField
 
 
 class UserManager(BaseUserManager):
@@ -21,11 +22,6 @@ class UserManager(BaseUserManager):
 
 
 class Utilisateur(AbstractBaseUser, PermissionsMixin):
-    """
-    Modèle utilisateur de base.
-    EMAIL est utilisé comme identifiant de connexion (USERNAME_FIELD).
-    """
-
     class Role(models.TextChoices):
         ADMIN        = 'admin',        'Administrateur'
         GESTIONNAIRE = 'gestionnaire', 'Gestionnaire'
@@ -35,8 +31,9 @@ class Utilisateur(AbstractBaseUser, PermissionsMixin):
     prenom   = models.CharField(max_length=100)
     email    = models.EmailField(max_length=150, unique=True)
     role     = models.CharField(max_length=20, choices=Role.choices, default=Role.CLIENT)
+    photo    = CloudinaryField('image', blank=True, null=True, folder='sgdst/profils')
     est_active    = models.BooleanField(default=True)
-    is_staff      = models.BooleanField(default=False)   # requis pour l'admin Django
+    is_staff      = models.BooleanField(default=False)
     date_creation = models.DateTimeField(auto_now_add=True)
 
     objects = UserManager()
@@ -55,6 +52,10 @@ class Utilisateur(AbstractBaseUser, PermissionsMixin):
     @property
     def nom_complet(self):
         return f"{self.prenom} {self.nom}"
+
+    @property
+    def photo_url(self):
+        return self.photo.url if self.photo else None
 
 
 # ---------------------------------------------------------------------------

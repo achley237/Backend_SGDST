@@ -6,8 +6,11 @@ Stack : Django REST Framework + PostgreSQL + SimpleJWT + Cloudinary
 from pathlib import Path
 from datetime import timedelta
 import os
+from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+load_dotenv(BASE_DIR / '.env')
 
 SECRET_KEY = os.environ.get('SECRET_KEY', 'change-me-in-production')
 DEBUG      = os.environ.get('DEBUG', 'True') == 'True'
@@ -17,6 +20,8 @@ ALLOWED_HOSTS = os.environ.get('ALLOWED_HOSTS', '*').split(',')
 # Applications
 # ---------------------------------------------------------------------------
 INSTALLED_APPS = [
+    'daphne',
+    'channels',
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -34,6 +39,7 @@ INSTALLED_APPS = [
 
     # Local apps
     'users',
+    'messagerie',
     'devis',
     'commandes',
     'transit',
@@ -96,8 +102,8 @@ REST_FRAMEWORK = {
 }
 
 SIMPLE_JWT = {
-    'ACCESS_TOKEN_LIFETIME':  timedelta(hours=2),
-    'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
+    'ACCESS_TOKEN_LIFETIME':  timedelta(hours=1),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=1),
     'ROTATE_REFRESH_TOKENS':  True,
     'UPDATE_LAST_LOGIN':      True,
 }
@@ -169,3 +175,14 @@ STATIC_ROOT   = BASE_DIR / 'staticfiles'
 MEDIA_URL     = '/media/'
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+
+# ---------------------------------------------------------------------------
+# Django Channels — WebSockets (messagerie temps réel)
+# ---------------------------------------------------------------------------
+ASGI_APPLICATION = 'config.asgi.application'
+
+CHANNEL_LAYERS = {
+    'default': {
+        'BACKEND': 'channels.layers.InMemoryChannelLayer',
+    }
+}

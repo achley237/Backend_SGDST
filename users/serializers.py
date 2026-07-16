@@ -101,6 +101,23 @@ class ChangePasswordSerializer(serializers.Serializer):
         user.save(update_fields=['password'])
         return user
 
+# ─────────────────────────────────────────────
+#  PHOTO DE PROFIL — tout utilisateur connecté
+# ─────────────────────────────────────────────
+class PhotoProfilSerializer(serializers.ModelSerializer):
+    photo = serializers.ImageField(required=True)
+
+    class Meta:
+        model  = Utilisateur
+        fields = ['photo']
+
+    def validate_photo(self, value):
+        max_size_mb = 5
+        if value.size > max_size_mb * 1024 * 1024:
+            raise serializers.ValidationError(f"L'image ne doit pas dépasser {max_size_mb} Mo.")
+        if not value.content_type.startswith('image/'):
+            raise serializers.ValidationError("Le fichier doit être une image.")
+        return value
 
 # ─────────────────────────────────────────────
 #  REGISTER — Gestionnaire  (réservé Admin)
@@ -214,29 +231,34 @@ class LoginSerializer(serializers.Serializer):
 #  de récupérer le rôle de l'utilisateur connecté.
 # ─────────────────────────────────────────────
 class ClientReadSerializer(serializers.ModelSerializer):
+    photo_url = serializers.ReadOnlyField()
+
     class Meta:
         model  = Client
-        fields = ['id', 'nom', 'prenom', 'email', 'role', 'telephone', 'adresse', 'pays', 'date_creation']
-
+        fields = ['id', 'nom', 'prenom', 'email', 'role', 'photo_url', 'telephone', 'adresse', 'pays', 'date_creation']
 
 class GestionnaireReadSerializer(serializers.ModelSerializer):
+    photo_url = serializers.ReadOnlyField()
+
     class Meta:
         model  = Gestionnaire
-        fields = ['id', 'nom', 'prenom', 'email', 'role', 'telephone', 'date_creation']
-
+        fields = ['id', 'nom', 'prenom', 'email', 'role', 'photo_url', 'telephone', 'date_creation']
 
 class AdministrateurReadSerializer(serializers.ModelSerializer):
+    photo_url = serializers.ReadOnlyField()
+
     class Meta:
         model  = Administrateur
-        fields = ['id', 'nom', 'prenom', 'email', 'role', 'creer_compte', 'configurer', 'date_creation']
+        fields = ['id', 'nom', 'prenom', 'email', 'role', 'photo_url', 'creer_compte', 'configurer', 'date_creation']
 
 
 # Serializer générique pour la réponse login (indépendant du rôle)
 class UtilisateurReadSerializer(serializers.ModelSerializer):
+    photo_url = serializers.ReadOnlyField()
+
     class Meta:
         model  = Utilisateur
-        fields = ['id', 'nom', 'prenom', 'email', 'role', 'date_creation']
-
+        fields = ['id', 'nom', 'prenom', 'email', 'role', 'photo_url', 'date_creation']
 
 # ─────────────────────────────────────────────
 #  LISTE — Admin : tous les utilisateurs

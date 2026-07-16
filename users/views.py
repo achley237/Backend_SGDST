@@ -1,16 +1,3 @@
-"""
-users/views.py
-Vues Register et Login pour les trois rôles du système SGDST.
-
-Endpoints produits :
-  POST /api/users/register/client/         → inscription publique (Client)
-  POST /api/users/register/gestionnaire/   → réservé Admin
-  POST /api/users/register/administrateur/ → réservé Admin
-  POST /api/users/login/                   → connexion commune (tous rôles)
-  POST /api/users/logout/                  → invalidation du refresh token
-  GET  /api/users/me/                      → profil de l'utilisateur connecté
-"""
-
 from rest_framework              import status
 from rest_framework.views        import APIView
 from rest_framework.response     import Response
@@ -19,6 +6,8 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from drf_spectacular.utils import extend_schema, OpenApiResponse, inline_serializer
 from rest_framework import serializers as drf_serializers
 from django.db.models import Q
+from rest_framework.parsers import MultiPartParser, FormParser
+
 
 from .serializers import (
     RegisterClientSerializer,
@@ -31,6 +20,7 @@ from .serializers import (
     ClientListSerializer,
     GestionnaireListSerializer,
     ToggleActivationSerializer,
+    PhotoProfilSerializer,
 )
 from .services import generer_tokens, get_profil_serialise, url_redirection_par_role
 from .permissions import IsAdmin, IsClientOwner, IsAdminOrGestionnaire
@@ -473,6 +463,65 @@ class ChangePasswordClientView(APIView):
 
 
 # ═══════════════════════════════════════════════════════════════════
+#  PHOTO DE PROFIL — tout utilisateur connecté (Client, Gestionnaire, Admin)
+# ═══════════════════════════════════════════════════════════════════
+class PhotoProfilView(APIView):
+    """
+    Upload / suppression de la photo de profil de l'utilisateur connecté.
+    Ouvert à tous les rôles authentifiés — chacun ne peut modifier que SA PROPRE photo,
+    puisque l'opération se fait toujours sur request.user.
+    """
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser]
+
+    @extend_schema(
+        tags=['Authentification'],
+        summary="Uploader ma photo de profil",
+        description="Remplace la photo de profil de l'utilisateur connecté (multipart/form-data, champ 'photo').",
+        request=PhotoProfilSerializer,
+        responses={
+            200: OpenApiResponse(description="Photo mise à jour"),
+            400: OpenApiResponse(response=ErrorSchema, description="Fichier invalide"),
+            401: OpenApiResponse(description="Non authentifié", examples=[UNAUTHORIZED_EXAMPLE]),
+        },
+    )
+    def post(self, request):
+        serializer = PhotoProfilSerializer(request.user, data=request.data, partial=True)
+        if not serializer.is_valid():
+            return Response(
+                {"success": False, "errors": serializer.errors},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        user = serializer.save()
+        return Response(
+            {
+                "success":   True,
+                "message":   "Photo de profil mise à jour avec succès.",
+                "photo_url": user.photo_url,
+            },
+            status=status.HTTP_200_OK
+        )
+
+    @extend_schema(
+        tags=['Authentification'],
+        summary="Supprimer ma photo de profil",
+        description="Retire la photo de profil de l'utilisateur connecté (retour à l'avatar par initiales).",
+        responses={
+            200: OpenApiResponse(description="Photo supprimée"),
+            401: OpenApiResponse(description="Non authentifié", examples=[UNAUTHORIZED_EXAMPLE]),
+        },
+    )
+    def delete(self, request):
+        request.user.photo = None
+        request.user.save(update_fields=['photo'])
+        return Response(
+            {"success": True, "message": "Photo de profil supprimée."},
+            status=status.HTTP_200_OK
+        )
+
+
+# ═══════════════════════════════════════════════════════════════════
 #  LISTE TOUS LES UTILISATEURS — Admin uniquement
 # ═══════════════════════════════════════════════════════════════════
 class ListeUtilisateursAdminView(APIView):
@@ -644,21 +693,24 @@ class ListeGestionnairesAdminView(APIView):
 
 
 # ═══════════════════════════════════════════════════════════════════
-#  TOGGLE ACTIVATION — Admin uniquement
+#  TOGGLE ACTIVATION — Admin (tous rôles) + Gestionnaire (Clients uniquement)
 # ═══════════════════════════════════════════════════════════════════
 class ToggleActivationView(APIView):
     """
-    Active ou désactive un compte Client ou Gestionnaire.
+    Active ou désactive un compte utilisateur.
 
     RÈGLES MÉTIER :
+      - Un Admin peut activer/désactiver n'importe quel Client ou Gestionnaire.
+      - Un Gestionnaire peut activer/désactiver UNIQUEMENT des comptes Client
+        (pas d'autres Gestionnaires, pas d'Administrateurs).
       - Un Admin ne peut pas désactiver son propre compte.
-      - Un compte Admin ne peut pas être désactivé (même par un autre Admin).
+      - Un compte Admin ne peut JAMAIS être désactivé, quel que soit qui fait la demande.
       - Si le body est vide, l'état est basculé automatiquement (toggle).
       - Si est_active est fourni explicitement dans le body, il est appliqué tel quel.
 
     Un utilisateur désactivé ne peut plus se connecter (bloqué au niveau du LoginSerializer).
     """
-    permission_classes = [IsAuthenticated, IsAdmin]
+    permission_classes = [IsAuthenticated, IsAdminOrGestionnaire]
 
     def get_object(self, pk: int):
         from .models import Utilisateur
@@ -669,17 +721,19 @@ class ToggleActivationView(APIView):
 
     @extend_schema(
         tags=['Gestion des utilisateurs'],
-        summary="Activer / désactiver un compte utilisateur (Admin uniquement)",
+        summary="Activer / désactiver un compte utilisateur (Admin : tous rôles — Gestionnaire : Clients uniquement)",
         description=(
-            "Bascule le statut `est_active` d'un Client ou Gestionnaire. "
-            "Un Admin ne peut pas être désactivé. "
+            "Bascule le statut `est_active` d'un utilisateur. "
+            "Un Admin peut cibler n'importe quel Client ou Gestionnaire. "
+            "Un Gestionnaire ne peut cibler que des Clients. "
+            "Un Admin ne peut jamais être désactivé. "
             "Body optionnel : si `est_active` est absent, l'état actuel est inversé automatiquement."
         ),
         request=ToggleActivationSerializer,
         responses={
             200: OpenApiResponse(response=ToggleActivationSuccessSchema, description="Statut mis à jour"),
             400: OpenApiResponse(response=ErrorMessageSchema, description="Auto-désactivation refusée"),
-            403: OpenApiResponse(description="Désactivation d'un Admin refusée", examples=[TOGGLE_ADMIN_ERROR_EXAMPLE]),
+            403: OpenApiResponse(description="Désactivation d'un Admin refusée, ou rôle cible non autorisé pour un Gestionnaire", examples=[TOGGLE_ADMIN_ERROR_EXAMPLE]),
             404: OpenApiResponse(description="Utilisateur introuvable"),
         },
         examples=[
@@ -710,6 +764,13 @@ class ToggleActivationView(APIView):
         if cible.role == Utilisateur.Role.ADMIN:
             return Response(
                 {"success": False, "message": "Il est interdit de désactiver un compte Administrateur."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        # ── Restriction spécifique au Gestionnaire ──────────────────
+        if request.user.role == Utilisateur.Role.GESTIONNAIRE and cible.role != Utilisateur.Role.CLIENT:
+            return Response(
+                {"success": False, "message": "Un gestionnaire ne peut modifier que des comptes Client."},
                 status=status.HTTP_403_FORBIDDEN
             )
 

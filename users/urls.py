@@ -18,6 +18,7 @@ from .views import (
     MeView,
     UpdateProfilClientView,
     ChangePasswordClientView,
+    PhotoProfilView,
     ListeUtilisateursAdminView,
     ListeClientsView,
     ListeGestionnairesAdminView,
@@ -39,6 +40,7 @@ urlpatterns = [
     path('me/',              MeView.as_view(),               name='me'),
     path('me/profil/',       UpdateProfilClientView.as_view(),   name='update-profil-client'),
     path('me/mot-de-passe/', ChangePasswordClientView.as_view(), name='change-password-client'),
+     path('me/photo/',        PhotoProfilView.as_view(),          name='photo-profil'),
 
     # ── Gestion des utilisateurs (Admin) ───────────────────────────
     path('admin/utilisateurs/',                      ListeUtilisateursAdminView.as_view(),    name='admin-liste-utilisateurs'),
@@ -48,3 +50,4 @@ urlpatterns = [
     # ── Gestion des clients (Gestionnaire + Admin) ─────────────────
     path('gestionnaire/clients/', ListeClientsView.as_view(), name='gestionnaire-liste-clients'),
 ]
+
