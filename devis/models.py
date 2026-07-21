@@ -86,3 +86,8 @@ class Devis(models.Model):
 
     def __str__(self):
         return f"Devis #{self.pk} — {self.produit} [{self.statut}]"
+
+    nom_destinataire = models.CharField(
+    max_length=255, blank=True, null=True,
+    help_text="Nom indiqué par le client à faire apparaître sur le devis (optionnel).",
+)    

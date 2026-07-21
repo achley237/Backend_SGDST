@@ -1,17 +1,5 @@
 """
 devis/pdf.py
-
-1) Génération du PDF récapitulatif d'un devis (generer_pdf_devis).
-2) Logique de décision du client sur un devis :
-   - ligne par ligne (accepter_ligne / refuser_ligne)
-   - ou globalement (valider_devis_globalement)
-
-Dans les deux cas, dès que TOUTES les lignes transmises d'une Demande ont
-reçu une décision (accepté ou refusé), on finalise :
-  - au moins une ligne acceptée -> création de la Commande
-  - aucune ligne acceptée       -> Demande passe à REFUSEE
-
-Génération PDF — nécessite : pip install reportlab
 """
 import io
 
@@ -39,6 +27,14 @@ def generer_pdf_devis(demande) -> io.BytesIO:
     """
     lignes = list(demande.devis.all())
 
+    # Nom à afficher : celui précisé par le client (nom_destinataire) prime sur le nom du compte.
+    premiere_ligne = lignes[0] if lignes else None
+    nom_affiche = (
+        premiere_ligne.nom_destinataire
+        if premiere_ligne and getattr(premiere_ligne, 'nom_destinataire', None)
+        else demande.client.nom_complet
+    )
+
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(buffer, pagesize=A4, topMargin=20 * mm, bottomMargin=20 * mm)
     styles = getSampleStyleSheet()
@@ -46,7 +42,7 @@ def generer_pdf_devis(demande) -> io.BytesIO:
 
     elements.append(Paragraph("ALTIK CONSULTING GROUP — Devis", styles['Title']))
     elements.append(Spacer(1, 6))
-    elements.append(Paragraph(f"Client : {demande.client.nom_complet}", styles['Normal']))
+    elements.append(Paragraph(f"Client : {nom_affiche}", styles['Normal']))
     elements.append(Paragraph(f"Demande #{demande.pk} — {demande.date_creation:%d/%m/%Y}", styles['Normal']))
     elements.append(Spacer(1, 12))
 
@@ -81,7 +77,33 @@ def generer_pdf_devis(demande) -> io.BytesIO:
 
 
 # ---------------------------------------------------------------------------
-# Décision du client sur un devis
+# Création de la Commande (nouveau flux : déclenchée à la génération du PDF)
+# ---------------------------------------------------------------------------
+def creer_commande_depuis_devis(demande: Demande) -> Commande:
+    """
+    Appelée juste après le verrouillage du devis (génération du PDF).
+    Idempotent : si une commande existe déjà pour cette demande, la retourne sans dupliquer.
+    """
+    if hasattr(demande, 'commande'):
+        return demande.commande
+
+    commande = Commande(client=demande.client, demande=demande)
+    commande.calculer_montant_total()
+    commande.save()
+
+    Notification.objects.create(
+        destinataire=demande.client,
+        type=Notification.Type.DEVIS_VALIDE,
+        texte=f"Votre commande {commande.reference} a été créée.",
+        conversation=demande.conversation,
+    )
+    return commande
+
+
+# ---------------------------------------------------------------------------
+# Décision du client sur un devis — HÉRITÉ, non utilisé par le flux actuel
+# (conservé pour compatibilité ; le nouveau flux crée la commande dès la
+#  génération du PDF via creer_commande_depuis_devis, sans validation client)
 # ---------------------------------------------------------------------------
 class DecisionInvalide(Exception):
     pass
@@ -93,39 +115,24 @@ def _verifier_proprietaire(ligne: Devis, client):
 
 
 def _demande_entierement_decidee(demande: Demande) -> bool:
-    """True si plus aucune ligne n'est en attente de décision (statut TRANSMIS)."""
     return not demande.devis.filter(statut=Devis.Statut.TRANSMIS).exists()
 
 
 def _finaliser_si_complet(demande: Demande) -> None:
     if not _demande_entierement_decidee(demande):
-        return  # il reste des lignes en attente
+        return
 
     lignes_acceptees = demande.devis.filter(statut=Devis.Statut.ACCEPTE)
 
     if lignes_acceptees.exists():
         demande.statut = Demande.Statut.VALIDEE
         demande.save(update_fields=['statut', 'date_maj'])
-
-        if not hasattr(demande, 'commande'):
-            commande = Commande(client=demande.client, demande=demande)
-            commande.calculer_montant_total()
-            commande.save()
-
-            Notification.objects.create(
-                destinataire=demande.client,
-                type=Notification.Type.DEVIS_VALIDE,
-                texte=f"Votre commande {commande.reference} a été créée.",
-                conversation=demande.conversation,
-            )
+        creer_commande_depuis_devis(demande)
     else:
         demande.statut = Demande.Statut.REFUSEE
         demande.save(update_fields=['statut', 'date_maj'])
 
 
-# ---------------------------------------------------------------------------
-# Décision ligne par ligne
-# ---------------------------------------------------------------------------
 @transaction.atomic
 def accepter_ligne(ligne: Devis, client) -> Devis:
     _verifier_proprietaire(ligne, client)
@@ -148,9 +155,6 @@ def refuser_ligne(ligne: Devis, client) -> Devis:
     return ligne
 
 
-# ---------------------------------------------------------------------------
-# Décision globale (toutes les lignes en attente d'une demande d'un coup)
-# ---------------------------------------------------------------------------
 @transaction.atomic
 def valider_devis_globalement(demande: Demande, decision: str, client) -> Demande:
     if demande.client_id != client.id:

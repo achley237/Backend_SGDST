@@ -5,6 +5,8 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
+from django.db.models import Q
+from django.db import transaction
 
 import cloudinary.uploader
 
@@ -19,7 +21,7 @@ from drf_spectacular.utils import (
 from .models import Devis
 from .serializers import DevisSerializer, DevisCreateSerializer
 from .pdf import generer_pdf_devis
-from .services import accepter_ligne, refuser_ligne, valider_devis_globalement, DecisionInvalide
+from .services import accepter_ligne, refuser_ligne, valider_devis_globalement, creer_commande_depuis_devis, DecisionInvalide
 from messagerie.models import Demande, Message, Notification
 from messagerie.permissions import EstClient, EstGestionnaireOuAdmin
 
@@ -28,86 +30,84 @@ from messagerie.permissions import EstClient, EstGestionnaireOuAdmin
     list=extend_schema(
         summary="Lister les lignes de devis",
         description=(
-            "Client : retourne uniquement ses propres lignes de devis. "
-            "Gestionnaire/Admin : retourne toutes les lignes, filtrables par demande via le paramètre `demande`."
+            "Client : retourne uniquement ses propres lignes de devis (commission masquée). "
+            "Gestionnaire/Admin : retourne toutes les lignes, filtrables par demande via `demande`, "
+            "par statut via `statut`, et recherchables via `q` (produit, nom/prénom client, numéro de demande)."
         ),
         tags=["Devis"],
         parameters=[
-            OpenApiParameter(
-                name='demande',
-                type=OpenApiTypes.INT,
-                location=OpenApiParameter.QUERY,
-                required=False,
-                description="ID de la demande dont on veut récupérer les lignes de devis (gestionnaire/admin uniquement).",
-            ),
+            OpenApiParameter(name='demande', type=OpenApiTypes.INT, location=OpenApiParameter.QUERY, required=False, description="ID de la demande."),
+            OpenApiParameter(name='statut', type=OpenApiTypes.STR, location=OpenApiParameter.QUERY, required=False, description="Filtre par statut."),
+            OpenApiParameter(name='q', type=OpenApiTypes.STR, location=OpenApiParameter.QUERY, required=False, description="Recherche libre."),
         ],
         responses={200: DevisSerializer(many=True)},
     ),
-    retrieve=extend_schema(
-        summary="Détail d'une ligne de devis",
-        tags=["Devis"],
-        responses={200: DevisSerializer},
-    ),
+    retrieve=extend_schema(summary="Détail d'une ligne de devis", tags=["Devis"], responses={200: DevisSerializer}),
     create=extend_schema(
         summary="Créer une ligne de devis (gestionnaire)",
         description="Crée une ligne de devis pour un article d'une demande. Réservé aux gestionnaires/admins.",
-        tags=["Devis"],
-        request=DevisCreateSerializer,
-        responses={201: DevisSerializer},
+        tags=["Devis"], request=DevisCreateSerializer, responses={201: DevisSerializer},
     ),
-    update=extend_schema(
-        summary="Modifier une ligne de devis",
-        tags=["Devis"],
-        responses={200: DevisSerializer},
-    ),
-    partial_update=extend_schema(
-        summary="Modifier partiellement une ligne de devis",
-        tags=["Devis"],
-        responses={200: DevisSerializer},
-    ),
-    destroy=extend_schema(
-        summary="Supprimer une ligne de devis",
-        tags=["Devis"],
-        responses={204: OpenApiResponse(description="Ligne de devis supprimée.")},
-    ),
+    update=extend_schema(summary="Modifier une ligne de devis (gestionnaire)", tags=["Devis"], responses={200: DevisSerializer}),
+    partial_update=extend_schema(summary="Modifier partiellement une ligne de devis (gestionnaire)", tags=["Devis"], responses={200: DevisSerializer}),
+    destroy=extend_schema(summary="Supprimer une ligne de devis", tags=["Devis"], responses={204: OpenApiResponse(description="Ligne de devis supprimée.")}),
 )
 class DevisViewSet(viewsets.ModelViewSet):
     """
     /api/devis/                     GET (liste) / POST (créer une ligne — gestionnaire)
-    /api/devis/<id>/                GET / PATCH / DELETE
-    /api/devis/<id>/accepter/       POST (client)
-    /api/devis/<id>/refuser/        POST (client)
+    /api/devis/<id>/                GET / PATCH (gestionnaire, tant que non généré) / DELETE
     """
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
         user = self.request.user
-        qs = Devis.objects.select_related('demande', 'client', 'gestionnaire', 'article_demande')
+        qs = Devis.objects.select_related(
+            'demande', 'demande__conversation', 'client', 'gestionnaire', 'article_demande'
+        )
         if user.role == 'client':
-            return qs.filter(client=user)
+            qs = qs.filter(client=user)
+
         demande_id = self.request.query_params.get('demande')
         if demande_id:
             qs = qs.filter(demande_id=demande_id)
-        return qs
+
+        statut = self.request.query_params.get('statut')
+        if statut:
+            qs = qs.filter(statut=statut)
+
+        q = self.request.query_params.get('q', '').strip()
+        if q:
+            # ⚠️ Utilisateur (modèle custom) expose nom/prenom/email, PAS first_name/last_name.
+            filtre = (
+                Q(produit__icontains=q) |
+                Q(nom_destinataire__icontains=q) |
+                Q(client__nom__icontains=q) |
+                Q(client__prenom__icontains=q) |
+                Q(client__email__icontains=q)
+            )
+            if q.isdigit():
+                filtre |= Q(demande_id=int(q))
+            qs = qs.filter(filtre)
+
+        return qs.order_by('-date_mise_a_jour')
 
     def get_serializer_class(self):
         return DevisCreateSerializer if self.request.method == 'POST' else DevisSerializer
 
     def get_permissions(self):
-        if self.request.method == 'POST':
+        if self.request.method in ('POST', 'PATCH', 'PUT'):
             return [IsAuthenticated(), EstGestionnaireOuAdmin()]
         return [IsAuthenticated()]
 
-    @extend_schema(
-        summary="Accepter une ligne de devis (client)",
-        description="Le client accepte une ligne de devis précise. Réservé aux clients.",
-        tags=["Devis"],
-        request=None,
-        responses={
-            200: OpenApiResponse(description="Ligne acceptée avec succès."),
-            400: OpenApiResponse(description="Décision invalide (ex : statut incompatible)."),
-        },
-    )
+    def perform_update(self, serializer):
+        instance = self.get_object()
+        if instance.statut == Devis.Statut.GENERE:
+            raise DecisionInvalide("Ce devis a déjà été généré et ne peut plus être modifié.")
+        serializer.save()
+
+    # NOTE : accepter/refuser restent disponibles côté API pour compatibilité, mais ne sont
+    # plus utilisés par le flux actuel (négociation en chat + génération manuelle par le gestionnaire).
+    @extend_schema(summary="Accepter une ligne de devis (client) — hérité, non utilisé par le flux actuel", tags=["Devis"], request=None, responses={200: OpenApiResponse(description="OK"), 400: OpenApiResponse(description="Décision invalide.")})
     @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated, EstClient])
     def accepter(self, request, pk=None):
         ligne = get_object_or_404(Devis, pk=pk)
@@ -115,18 +115,9 @@ class DevisViewSet(viewsets.ModelViewSet):
             ligne = accepter_ligne(ligne, request.user)
         except DecisionInvalide as e:
             return Response({"success": False, "message": str(e)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response({"success": True, "message": "Ligne acceptée.", "devis": DevisSerializer(ligne).data})
+        return Response({"success": True, "message": "Ligne acceptée.", "devis": DevisSerializer(ligne, context={'request': request}).data})
 
-    @extend_schema(
-        summary="Refuser une ligne de devis (client)",
-        description="Le client refuse une ligne de devis précise. Réservé aux clients.",
-        tags=["Devis"],
-        request=None,
-        responses={
-            200: OpenApiResponse(description="Ligne refusée avec succès."),
-            400: OpenApiResponse(description="Décision invalide (ex : statut incompatible)."),
-        },
-    )
+    @extend_schema(summary="Refuser une ligne de devis (client) — hérité, non utilisé par le flux actuel", tags=["Devis"], request=None, responses={200: OpenApiResponse(description="OK"), 400: OpenApiResponse(description="Décision invalide.")})
     @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated, EstClient])
     def refuser(self, request, pk=None):
         ligne = get_object_or_404(Devis, pk=pk)
@@ -134,78 +125,29 @@ class DevisViewSet(viewsets.ModelViewSet):
             ligne = refuser_ligne(ligne, request.user)
         except DecisionInvalide as e:
             return Response({"success": False, "message": str(e)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response({"success": True, "message": "Ligne refusée.", "devis": DevisSerializer(ligne).data})
-
-
-# ---------------------------------------------------------------------------
-# Actions au niveau de la Demande (regroupent toutes ses lignes de devis)
-# ---------------------------------------------------------------------------
-@extend_schema(
-    summary="Générer le PDF d'un devis (gestionnaire)",
-    description=(
-        "Génère le PDF regroupant toutes les lignes de devis d'une demande, "
-        "l'upload sur Cloudinary, et met à jour le statut des lignes à « généré »."
-    ),
-    tags=["Devis"],
-    request=None,
-    responses={
-        200: OpenApiResponse(description="PDF généré et uploadé avec succès (retourne l'URL du fichier)."),
-        400: OpenApiResponse(description="Aucune ligne de devis pour cette demande."),
-    },
-)
-class GenererPdfDevisView(APIView):
-    """POST /api/devis/demandes/<demande_id>/generer-pdf/ — gestionnaire"""
-    permission_classes = [IsAuthenticated, EstGestionnaireOuAdmin]
-
-    def post(self, request, demande_id):
-        demande = get_object_or_404(Demande, pk=demande_id)
-        lignes = demande.devis.all()
-        if not lignes.exists():
-            return Response(
-                {"success": False, "message": "Aucune ligne de devis pour cette demande."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        buffer = generer_pdf_devis(demande)
-        resultat = cloudinary.uploader.upload(
-            buffer,
-            resource_type='raw',
-            folder='sgdst/devis',
-            public_id=f'devis_demande_{demande.id}',
-            overwrite=True,
-            format='pdf',
-        )
-        url_pdf = resultat.get('secure_url')
-
-        lignes.update(fichier_pdf=url_pdf, statut=Devis.Statut.GENERE, date_mise_a_jour=timezone.now())
-
-        return Response({"success": True, "message": "PDF généré.", "fichier_pdf": url_pdf})
+        return Response({"success": True, "message": "Ligne refusée.", "devis": DevisSerializer(ligne, context={'request': request}).data})
 
 
 @extend_schema(
-    summary="Transmettre le devis au client (gestionnaire)",
+    summary="Envoyer/mettre à jour le devis dans la conversation (gestionnaire)",
     description=(
-        "Transmet au client les lignes de devis déjà générées (statut « généré ») d'une demande : "
-        "passe leur statut à « transmis », met à jour le statut de la demande, envoie un message "
-        "et notifie le client."
+        "Poste un message récapitulatif du devis dans le fil de discussion, visible par le client "
+        "et le gestionnaire (commission jamais incluse). Peut être appelé plusieurs fois tant que "
+        "le devis n'a pas été généré — chaque appel renvoie une version à jour du récapitulatif."
     ),
-    tags=["Devis"],
-    request=None,
-    responses={
-        200: OpenApiResponse(description="Devis transmis au client avec succès."),
-        400: OpenApiResponse(description="Le PDF du devis n'a pas encore été généré."),
-    },
+    tags=["Devis"], request=None,
+    responses={200: OpenApiResponse(description="Devis envoyé dans la conversation."), 400: OpenApiResponse(description="Aucune ligne de devis pour cette demande.")},
 )
 class TransmettreDevisView(APIView):
-    """POST /api/devis/demandes/<demande_id>/transmettre/ — gestionnaire envoie le devis au client"""
+    """POST /api/devis/demandes/<demande_id>/transmettre/ — gestionnaire envoie/renvoie le devis en message"""
     permission_classes = [IsAuthenticated, EstGestionnaireOuAdmin]
 
     def post(self, request, demande_id):
         demande = get_object_or_404(Demande, pk=demande_id)
-        lignes = demande.devis.filter(statut=Devis.Statut.GENERE)
+        lignes = demande.devis.exclude(statut=Devis.Statut.GENERE)
         if not lignes.exists():
             return Response(
-                {"success": False, "message": "Générez le PDF avant de transmettre le devis."},
+                {"success": False, "message": "Aucune ligne de devis à transmettre pour cette demande (déjà généré ?)."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -213,11 +155,21 @@ class TransmettreDevisView(APIView):
         demande.statut = Demande.Statut.DEVIS_ENVOYE
         demande.save(update_fields=['statut', 'date_maj'])
 
+        # Récap SANS commission — c'est un montant interne, jamais visible du client.
+        recap_lignes = []
+        total_client = 0
+        for ligne in demande.devis.filter(statut=Devis.Statut.TRANSMIS):
+            montant_ligne = ligne.quantite * float(ligne.prix_unitaire) + float(ligne.frais_transport)
+            total_client += montant_ligne
+            recap_lignes.append(f"{ligne.produit} x{ligne.quantite} — {montant_ligne:.0f} FCFA")
+
+        contenu = "Votre devis est disponible :\n" + "\n".join(recap_lignes) + f"\n\nTotal : {total_client:.0f} FCFA"
+
         Message.objects.create(
             conversation=demande.conversation,
             auteur=request.user,
             type=Message.Type.DEVIS,
-            contenu="Votre devis est disponible.",
+            contenu=contenu,
             demande=demande,
         )
         Notification.objects.create(
@@ -226,36 +178,62 @@ class TransmettreDevisView(APIView):
             texte="Vous avez reçu un devis.",
             conversation=demande.conversation,
         )
-        return Response({"success": True, "message": "Devis transmis au client."})
+        return Response({"success": True, "message": "Devis envoyé dans la conversation."})
 
 
 @extend_schema(
-    summary="Valider globalement un devis (client)",
+    summary="Générer le PDF du devis et le verrouiller (gestionnaire)",
     description=(
-        "Le client accepte ou refuse globalement le devis d'une demande. "
-        "Corps attendu : `{\"decision\": \"accepter\"|\"refuser\"}`. Réservé aux clients."
+        "À utiliser une fois l'accord du client obtenu en discussion. Génère le PDF, l'upload sur "
+        "Cloudinary, et verrouille définitivement les lignes de devis (non modifiables ensuite)."
     ),
-    tags=["Devis"],
-    request={
-        "application/json": {
-            "type": "object",
-            "properties": {
-                "decision": {
-                    "type": "string",
-                    "enum": ["accepter", "refuser"],
-                    "description": "Décision globale du client sur le devis.",
-                },
-            },
-            "required": ["decision"],
-        }
-    },
+    tags=["Devis"], request=None,
     responses={
-        200: OpenApiResponse(description="Décision enregistrée avec succès (retourne le nouveau statut de la demande)."),
-        400: OpenApiResponse(description="Décision invalide."),
+        200: OpenApiResponse(description="PDF généré avec succès (retourne l'URL du fichier)."),
+        400: OpenApiResponse(description="Aucune ligne de devis, ou devis déjà généré."),
     },
 )
+class GenererPdfDevisView(APIView):
+    """POST /api/devis/demandes/<demande_id>/generer-pdf/ — gestionnaire, verrouille le devis + crée la Commande"""
+    permission_classes = [IsAuthenticated, EstGestionnaireOuAdmin]
+
+    def post(self, request, demande_id):
+        demande = get_object_or_404(Demande, pk=demande_id)
+        lignes = demande.devis.all()
+        if not lignes.exists():
+            return Response({"success": False, "message": "Aucune ligne de devis pour cette demande."}, status=status.HTTP_400_BAD_REQUEST)
+        if lignes.filter(statut=Devis.Statut.GENERE).exists():
+            return Response({"success": False, "message": "Ce devis a déjà été généré."}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            with transaction.atomic():
+                buffer = generer_pdf_devis(demande)
+                resultat = cloudinary.uploader.upload(
+                    buffer, resource_type='raw', folder='sgdst/devis',
+                    public_id=f'devis_demande_{demande.id}', overwrite=True, format='pdf',
+                    type='upload', access_mode='public',
+                )
+                url_pdf = resultat.get('secure_url')
+
+                lignes.update(fichier_pdf=url_pdf, statut=Devis.Statut.GENERE, date_mise_a_jour=timezone.now())
+                commande = creer_commande_depuis_devis(demande)
+        except Exception as e:
+            return Response(
+                {"success": False, "message": f"Erreur lors de la génération : {e}"},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        return Response({
+            "success": True,
+            "message": "PDF généré et commande créée.",
+            "fichier_pdf": url_pdf,
+            "commande_id": commande.id,
+            "commande_reference": commande.reference,
+        })
+
+
 class ValiderDevisGlobalView(APIView):
-    """POST /api/devis/demandes/<demande_id>/valider/  body: {"decision": "accepter"|"refuser"} — client"""
+    """POST /api/devis/demandes/<demande_id>/valider/ — client (hérité)"""
     permission_classes = [IsAuthenticated, EstClient]
 
     def post(self, request, demande_id):

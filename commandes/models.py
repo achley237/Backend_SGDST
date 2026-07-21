@@ -1,5 +1,6 @@
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
 from django.db import models
+from devis.models import Devis
 from django.conf import settings
 import uuid
 
@@ -59,11 +60,15 @@ class Commande(models.Model):
         ordering            = ['-date_creation']
 
     def calculer_montant_total(self):
-        """Somme des prix_total des lignes de devis ACCEPTÉES de la demande (les lignes refusées sont exclues)."""
-        total = sum(float(d.prix_total) for d in self.demande.devis.filter(statut='accepte'))
+        """Somme des prix_total des lignes de devis de la demande (flux actuel : statut GENERE)."""
+   
+        total = sum(
+        float(d.prix_total)
+        for d in self.demande.devis.filter(statut__in=[Devis.Statut.GENERE, Devis.Statut.ACCEPTE])
+        )
         self.montant_total = total
         return total
-
+        
     def confirmer(self):
         if self.statut == self.Statut.EN_ATTENTE:
             self.statut = self.Statut.CONFIRMEE

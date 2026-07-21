@@ -126,8 +126,18 @@ class ConversationSerializer(serializers.ModelSerializer):
         return dernier.contenu if dernier else None
 
     def get_messages_non_lus(self, obj) -> int:
-        return obj.messages.filter(lu=False).count()
+        request = self.context.get('request')
+        if not request or not request.user.is_authenticated:
+            return 0
 
+        qs = obj.messages.filter(lu=False)
+
+        if request.user.role == 'client':
+            qs = qs.exclude(auteur__role='client')
+        else:
+            qs = qs.filter(auteur__role='client')
+
+        return qs.count()
 
 class NotificationSerializer(serializers.ModelSerializer):
     type_libelle = serializers.CharField(source='get_type_display', read_only=True)

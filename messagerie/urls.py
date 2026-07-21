@@ -11,5 +11,6 @@ router.register(r'demandes', views.DemandeViewSet, basename='demande')
 router.register(r'notifications', views.NotificationViewSet, basename='notification')
 
 urlpatterns = [
+    path('messages/upload/', views.MessageUploadView.as_view(), name='message-upload'),
     path('', include(router.urls)),
 ]
