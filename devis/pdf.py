@@ -2,6 +2,7 @@
 devis/pdf.py
 """
 import io
+import os
 
 from django.db import transaction
 from django.utils import timezone
@@ -9,17 +10,26 @@ from django.utils import timezone
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
 from reportlab.lib import colors
-from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
-from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.lib.enums import TA_RIGHT, TA_CENTER
+from reportlab.platypus import (
+    SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image, HRFlowable,
+)
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 
 from .models import Devis
 from commandes.models import Commande
 from messagerie.models import Demande, Notification
 
+ROUGE_SKY = colors.HexColor('#E52322')
+BLEU_SKY  = colors.HexColor('#1B75BB')
+GRIS_TXT  = colors.HexColor('#374151')
 
-# ---------------------------------------------------------------------------
-# Génération du PDF
-# ---------------------------------------------------------------------------
+STATIC_DIR   = os.path.join(os.path.dirname(__file__), 'static', 'devis')
+ENTETE_PATH  = os.path.join(STATIC_DIR, 'entete_facture.png')
+PIED_PATH    = os.path.join(STATIC_DIR, 'pied_page_facture.png')
+CACHET_PATH  = os.path.join(STATIC_DIR, 'cachet_sky_bridge.png')
+
+
 def generer_pdf_devis(demande) -> io.BytesIO:
     """
     demande : instance de messagerie.models.Demande
@@ -27,7 +37,6 @@ def generer_pdf_devis(demande) -> io.BytesIO:
     """
     lignes = list(demande.devis.all())
 
-    # Nom à afficher : celui précisé par le client (nom_destinataire) prime sur le nom du compte.
     premiere_ligne = lignes[0] if lignes else None
     nom_affiche = (
         premiere_ligne.nom_destinataire
@@ -36,54 +45,121 @@ def generer_pdf_devis(demande) -> io.BytesIO:
     )
 
     buffer = io.BytesIO()
-    doc = SimpleDocTemplate(buffer, pagesize=A4, topMargin=20 * mm, bottomMargin=20 * mm)
+    doc = SimpleDocTemplate(
+        buffer, pagesize=A4,
+        topMargin=8 * mm, bottomMargin=8 * mm,
+        leftMargin=16 * mm, rightMargin=16 * mm,
+    )
     styles = getSampleStyleSheet()
     elements = []
 
-    elements.append(Paragraph("ALTIK CONSULTING GROUP — Devis", styles['Title']))
-    elements.append(Spacer(1, 6))
-    elements.append(Paragraph(f"Client : {nom_affiche}", styles['Normal']))
-    elements.append(Paragraph(f"Demande #{demande.pk} — {demande.date_creation:%d/%m/%Y}", styles['Normal']))
+    # ── En-tête : image complète (logo + bandeau bleu), pleine largeur ──
+
+    largeur_utile = A4[0] - 32 * mm
+    if os.path.exists(ENTETE_PATH):
+            pass
+    if os.path.exists(ENTETE_PATH):
+        img_entete = Image(ENTETE_PATH)
+        ratio = img_entete.imageHeight / img_entete.imageWidth
+        img_entete.drawWidth = largeur_utile
+        img_entete.drawHeight = largeur_utile * ratio
+        elements.append(img_entete)
+    elements.append(Spacer(1, 18))
+
+    # ── Titre ──
+    style_titre = ParagraphStyle(
+        'Titre', parent=styles['Title'], alignment=TA_CENTER,
+        fontSize=20, textColor=colors.HexColor('#111827'), spaceAfter=4,
+    )
+    elements.append(Paragraph("<u>FACTURE</u>", style_titre))
+    elements.append(Spacer(1, 14))
+
+    # ── Bloc date / référence, aligné à droite ──
+    style_meta = ParagraphStyle('Meta', parent=styles['Normal'], alignment=TA_RIGHT, fontSize=11)
+    elements.append(Paragraph(
+        f"<b>Date :</b> <font color='#E52322'><b>{demande.date_creation:%d %B %Y}</b></font>", style_meta
+    ))
+    elements.append(Paragraph(
+        f"<b>Facture N° :</b> <font color='#E52322'><b>{demande.pk:06d}</b></font>", style_meta
+    ))
+    elements.append(Spacer(1, 10))
+
+    # ── Identité client ──
+    style_champ = ParagraphStyle('Champ', parent=styles['Normal'], fontSize=11, spaceAfter=4)
+    elements.append(Paragraph(f"<b>NOM :</b> {nom_affiche}", style_champ))
+    contact = getattr(demande.client, 'telephone', '') or demande.client.email
+    elements.append(Paragraph(f"<b>CONTACT :</b> {contact}", style_champ))
     elements.append(Spacer(1, 12))
 
-    data = [["Produit", "Qté", "PU (MAD)", "Transport", "Total ligne (MAD)"]]
+    # ── Tableau des lignes ──
+    data = [["DÉSIGNATION", "QTÉ", "PU (FCFA)", "TRANSPORT", "TOTAL (FCFA)"]]
     total_general = 0
     for ligne in lignes:
         data.append([
             ligne.produit,
             str(ligne.quantite),
-            f"{ligne.prix_unitaire:.2f}",
-            f"{ligne.frais_transport:.2f}",
-            f"{ligne.prix_total:.2f}",
+            f"{float(ligne.prix_unitaire):,.0f}".replace(',', ' '),
+            f"{ligne.frais_transport:,.0f}".replace(',', ' '),
+            f"{float(ligne.prix_total):,.0f}".replace(',', ' '),
         ])
         total_general += float(ligne.prix_total)
 
-    table = Table(data, colWidths=[70 * mm, 20 * mm, 30 * mm, 30 * mm, 35 * mm])
+    data.append(["TOTAL", "", "", "", f"{total_general:,.0f}".replace(',', ' ') + " FCFA"])
+
+    table = Table(data, colWidths=[62 * mm, 16 * mm, 32 * mm, 30 * mm, 34 * mm])
     table.setStyle(TableStyle([
-        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1E3A8A')),
+        ('BACKGROUND', (0, 0), (-1, 0), BLEU_SKY),
         ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
-        ('FONTSIZE', (0, 0), (-1, -1), 9),
-        ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#E5E7EB')),
+        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+        ('FONTSIZE', (0, 0), (-1, -1), 9.5),
+        ('GRID', (0, 0), (-1, -2), 0.5, colors.HexColor('#E5E7EB')),
         ('ALIGN', (1, 0), (-1, -1), 'CENTER'),
-        ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#F9FAFB')]),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('ROWBACKGROUNDS', (0, 1), (-1, -2), [colors.white, colors.HexColor('#F9FAFB')]),
+        ('SPAN', (0, -1), (1, -1)),
+        ('BACKGROUND', (0, -1), (-1, -1), ROUGE_SKY),
+        ('TEXTCOLOR', (0, -1), (-1, -1), colors.white),
+        ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),
+        ('FONTSIZE', (0, -1), (-1, -1), 11),
+        ('TOPPADDING', (0, 0), (-1, -1), 7),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 7),
     ]))
     elements.append(table)
-    elements.append(Spacer(1, 12))
-    elements.append(Paragraph(f"<b>Total général : {total_general:.2f} MAD</b>", styles['Normal']))
+    elements.append(Spacer(1, 40))
+
+    # ── Bloc signature : gauche vide (client), droite cachet SKY BRIDGE ──
+    style_sign_label = ParagraphStyle('SignLabel', parent=styles['Normal'], fontSize=10.5, fontName='Helvetica-Bold')
+
+    cachet_cell = [Paragraph("SKY BRIDGE", style_sign_label)]
+    if os.path.exists(CACHET_PATH):
+        cachet_cell.append(Spacer(1, 4))
+        cachet_cell.append(Image(CACHET_PATH, width=32 * mm, height=32 * mm))
+
+    signature_table = Table(
+        [[Paragraph("SIGNATURE DU CLIENT :", style_sign_label), cachet_cell]],
+        colWidths=[85 * mm, 75 * mm],
+    )
+    signature_table.setStyle(TableStyle([
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+        ('ALIGN', (1, 0), (1, 0), 'RIGHT'),
+    ]))
+    elements.append(signature_table)
+    elements.append(Spacer(1, 50))
+
+    # ── Pied de page : image pleine largeur ──
+    if os.path.exists(PIED_PATH):
+        img_pied = Image(PIED_PATH)
+        ratio = img_pied.imageHeight / img_pied.imageWidth
+        img_pied.drawWidth = largeur_utile
+        img_pied.drawHeight = largeur_utile * ratio
+        elements.append(img_pied)
 
     doc.build(elements)
     buffer.seek(0)
     return buffer
 
 
-# ---------------------------------------------------------------------------
-# Création de la Commande (nouveau flux : déclenchée à la génération du PDF)
-# ---------------------------------------------------------------------------
-def creer_commande_depuis_devis(demande: Demande) -> Commande:
-    """
-    Appelée juste après le verrouillage du devis (génération du PDF).
-    Idempotent : si une commande existe déjà pour cette demande, la retourne sans dupliquer.
-    """
+def creer_commande_depuis_devis(demande) -> Commande:
     if hasattr(demande, 'commande'):
         return demande.commande
 
@@ -102,8 +178,6 @@ def creer_commande_depuis_devis(demande: Demande) -> Commande:
 
 # ---------------------------------------------------------------------------
 # Décision du client sur un devis — HÉRITÉ, non utilisé par le flux actuel
-# (conservé pour compatibilité ; le nouveau flux crée la commande dès la
-#  génération du PDF via creer_commande_depuis_devis, sans validation client)
 # ---------------------------------------------------------------------------
 class DecisionInvalide(Exception):
     pass

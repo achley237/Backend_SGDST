@@ -1,4 +1,3 @@
-from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
 from django.db import models
 from devis.models import Devis
 from django.conf import settings
@@ -13,20 +12,20 @@ def generer_reference():
 
 
 class Commande(models.Model):
-    """
-    Créée automatiquement quand le client valide l'ensemble des lignes de
-    devis d'une Demande (voir devis/services.py : valider_devis()).
-    Une Commande regroupe donc TOUTES les lignes Devis de la demande —
-    d'où le lien vers `demande` plutôt que vers un Devis unique.
-    """
-
     class Statut(models.TextChoices):
-        EN_ATTENTE = 'en_attente', 'En attente'
-        CONFIRMEE  = 'confirmee',  'Confirmée'
-        PAYEE      = 'payee',      'Payée'
-        EXPEDIEE   = 'expediee',   'Expédiée'
-        LIVREE     = 'livree',     'Livrée'
-        ANNULEE    = 'annulee',    'Annulée'
+        CONFIRMEE = 'confirmee', 'Confirmée'
+        EXPEDIEE  = 'expediee', 'Expédiée'
+        LIVREE    = 'livree', 'Livrée'
+        ANNULEE   = 'annulee', 'Annulée'
+
+    # Ordre de progression — sert à interdire tout retour en arrière (ANNULEE est hors cycle).
+    ORDRE_STATUTS = [Statut.CONFIRMEE, Statut.EXPEDIEE, Statut.LIVREE]
+
+    class MoyenTransport(models.TextChoices):
+        MARITIME = 'maritime', 'Maritime'
+        AERIEN   = 'aerien',   'Aérien'
+        ROUTIER  = 'routier',  'Routier'
+        EXPRESS  = 'express',  'Express'
 
     client = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -50,7 +49,20 @@ class Commande(models.Model):
 
     reference     = models.CharField(max_length=50, unique=True, default=generer_reference)
     montant_total = models.FloatField(default=0.0)
-    statut        = models.CharField(max_length=20, choices=Statut.choices, default=Statut.EN_ATTENTE)
+    statut        = models.CharField(max_length=20, choices=Statut.choices, default=Statut.CONFIRMEE)
+
+    poids_total = models.FloatField(
+        blank=True, null=True,
+        help_text="Poids total de la commande (kg), renseigné par le gestionnaire.",
+    )
+    moyen_transport = models.CharField(
+        max_length=20, choices=MoyenTransport.choices, blank=True, null=True,
+    )
+    duree_estimee_jours = models.PositiveIntegerField(
+        blank=True, null=True,
+        help_text="Délai approximatif d'acheminement, en jours.",
+    )
+
     date_creation    = models.DateTimeField(auto_now_add=True)
     date_mise_a_jour = models.DateTimeField(auto_now=True)
 
@@ -60,37 +72,15 @@ class Commande(models.Model):
         ordering            = ['-date_creation']
 
     def calculer_montant_total(self):
-        """Somme des prix_total des lignes de devis de la demande (flux actuel : statut GENERE)."""
-   
         total = sum(
-        float(d.prix_total)
-        for d in self.demande.devis.filter(statut__in=[Devis.Statut.GENERE, Devis.Statut.ACCEPTE])
+            float(d.prix_total)
+            for d in self.demande.devis.filter(statut__in=[Devis.Statut.GENERE, Devis.Statut.ACCEPTE])
         )
         self.montant_total = total
         return total
-        
-    def confirmer(self):
-        if self.statut == self.Statut.EN_ATTENTE:
-            self.statut = self.Statut.CONFIRMEE
-            self.save(update_fields=['statut', 'date_mise_a_jour'])
-
-    def payer(self):
-        if self.statut == self.Statut.CONFIRMEE:
-            self.statut = self.Statut.PAYEE
-            self.save(update_fields=['statut', 'date_mise_a_jour'])
-
-    def expedier(self):
-        if self.statut == self.Statut.PAYEE:
-            self.statut = self.Statut.EXPEDIEE
-            self.save(update_fields=['statut', 'date_mise_a_jour'])
-
-    def livrer(self):
-        if self.statut == self.Statut.EXPEDIEE:
-            self.statut = self.Statut.LIVREE
-            self.save(update_fields=['statut', 'date_mise_a_jour'])
 
     def annuler(self):
-        if self.statut in (self.Statut.EN_ATTENTE, self.Statut.CONFIRMEE):
+        if self.statut not in (self.Statut.LIVREE, self.Statut.ANNULEE):
             self.statut = self.Statut.ANNULEE
             self.save(update_fields=['statut', 'date_mise_a_jour'])
 

@@ -1,141 +1,167 @@
+from django.db.models import Q
+from django.utils import timezone
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 
+from transit.models import Transit
 from drf_spectacular.utils import (
-    extend_schema,
-    extend_schema_view,
-    OpenApiResponse,
-    OpenApiParameter,
+    extend_schema, extend_schema_view, OpenApiResponse, OpenApiParameter, OpenApiTypes,
 )
-
 from .models import Commande
-from .serializers import CommandeSerializer
+from .serializers import CommandeSerializer, CommandeDetailSerializer, CommandeTransportUpdateSerializer
 from messagerie.permissions import EstGestionnaireOuAdmin
 
 
 @extend_schema_view(
     list=extend_schema(
         summary="Lister les commandes",
-        description=(
-            "Retourne la liste des commandes visibles par l'utilisateur connecté. "
-            "Un client ne voit que ses propres commandes ; un gestionnaire/admin voit toutes les commandes."
-        ),
+        description="Client : ses commandes uniquement. Gestionnaire/Admin : toutes, avec recherche/filtres.",
         tags=["Commandes"],
+        parameters=[
+            OpenApiParameter(name='q', type=OpenApiTypes.STR, location=OpenApiParameter.QUERY, required=False),
+            OpenApiParameter(name='statut', type=OpenApiTypes.STR, location=OpenApiParameter.QUERY, required=False),
+            OpenApiParameter(name='date_debut', type=OpenApiTypes.DATE, location=OpenApiParameter.QUERY, required=False),
+            OpenApiParameter(name='date_fin', type=OpenApiTypes.DATE, location=OpenApiParameter.QUERY, required=False),
+        ],
         responses={200: CommandeSerializer(many=True)},
     ),
-    retrieve=extend_schema(
-        summary="Détail d'une commande",
-        description="Retourne le détail d'une commande précise (client, gestionnaire, demande liée).",
-        tags=["Commandes"],
-        responses={200: CommandeSerializer},
-    ),
+    retrieve=extend_schema(summary="Détail d'une commande", tags=["Commandes"], responses={200: CommandeDetailSerializer}),
 )
 class CommandeViewSet(viewsets.ReadOnlyModelViewSet):
-    """
-    /api/commandes/                 GET (liste)
-    /api/commandes/<id>/            GET (détail)
-    /api/commandes/<id>/confirmer/  POST (gestionnaire)
-    /api/commandes/<id>/payer/      POST
-    /api/commandes/<id>/expedier/   POST
-    /api/commandes/<id>/livrer/     POST
-    /api/commandes/<id>/annuler/    POST
-    """
-    serializer_class = CommandeSerializer
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
         user = self.request.user
-        qs = Commande.objects.select_related('client', 'gestionnaire', 'demande')
-        return qs.filter(client=user) if user.role == 'client' else qs
+        qs = Commande.objects.select_related('client', 'gestionnaire', 'demande').prefetch_related('demande__devis')
+        if user.role == 'client':
+            qs = qs.filter(client=user)
 
-    def _transition(self, request, pk, methode_nom, libelle):
+        q = self.request.query_params.get('q', '').strip()
+        if q:
+            filtre = (
+                Q(reference__icontains=q) |
+                Q(client__nom__icontains=q) |
+                Q(client__prenom__icontains=q) |
+                Q(demande__devis__produit__icontains=q)
+            )
+            if q.isdigit():
+                filtre |= Q(id=int(q)) | Q(demande_id=int(q))
+            qs = qs.filter(filtre).distinct()
+
+        statut = self.request.query_params.get('statut')
+        if statut:
+            qs = qs.filter(statut=statut)
+
+        date_debut = self.request.query_params.get('date_debut')
+        if date_debut:
+            qs = qs.filter(date_creation__date__gte=date_debut)
+
+        date_fin = self.request.query_params.get('date_fin')
+        if date_fin:
+            qs = qs.filter(date_creation__date__lte=date_fin)
+
+        return qs.order_by('-date_creation')
+
+    def get_serializer_class(self):
+        return CommandeDetailSerializer if self.action == 'retrieve' else CommandeSerializer
+
+    @extend_schema(
+        summary="Changer le statut (progression uniquement, gestionnaire)",
+        description=(
+            "Fait progresser le statut de la commande. Le retour en arrière est interdit : "
+            "on ne peut aller que vers un statut égal ou postérieur dans le cycle "
+            "Confirmée → Expédiée → Livrée. Une commande annulée ne peut plus être modifiée. "
+            "L'annulation se fait via l'action dédiée `annuler`."
+        ),
+        tags=["Commandes"],
+        request={"application/json": {"type": "object", "properties": {"statut": {"type": "string", "enum": ["confirmee", "expediee", "livree"]}}, "required": ["statut"]}},
+        responses={
+            200: OpenApiResponse(description="Statut mis à jour."),
+            400: OpenApiResponse(description="Statut invalide ou retour en arrière refusé."),
+            403: OpenApiResponse(description="Réservé aux gestionnaires."),
+        },
+    )
+    @action(detail=True, methods=['patch'], permission_classes=[IsAuthenticated, EstGestionnaireOuAdmin])
+    def changer_statut(self, request, pk=None):
         commande = self.get_object()
-        if request.user.role not in ('gestionnaire', 'admin'):
-            return Response({"success": False, "message": "Action réservée aux gestionnaires."},
-                             status=status.HTTP_403_FORBIDDEN)
-        statut_avant = commande.statut
-        getattr(commande, methode_nom)()
-        commande.refresh_from_db()
-        if commande.statut == statut_avant:
+        nouveau_statut = request.data.get('statut')
+
+        if nouveau_statut not in Commande.ORDRE_STATUTS:
             return Response(
-                {"success": False, "message": f"Transition impossible depuis le statut « {statut_avant} »."},
+                {"success": False, "message": "Statut invalide. Utilisez 'confirmee', 'expediee' ou 'livree' (l'annulation se fait via l'action dédiée)."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        return Response({"success": True, "message": f"Commande {libelle}.", "commande": CommandeSerializer(commande).data})
 
-    @extend_schema(
-        summary="Confirmer une commande",
-        description="Fait transitionner la commande vers le statut « confirmée ». Réservé aux gestionnaires/admins.",
-        tags=["Commandes"],
-        request=None,
-        responses={
-            200: OpenApiResponse(description="Commande confirmée avec succès."),
-            400: OpenApiResponse(description="Transition impossible depuis le statut actuel."),
-            403: OpenApiResponse(description="Action réservée aux gestionnaires."),
-        },
-    )
-    @action(detail=True, methods=['post'])
-    def confirmer(self, request, pk=None):
-        return self._transition(request, pk, 'confirmer', 'confirmée')
+        if commande.statut == Commande.Statut.ANNULEE:
+            return Response(
+                {"success": False, "message": "Cette commande est annulée, son statut ne peut plus être modifié."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
-    @extend_schema(
-        summary="Marquer une commande comme payée",
-        description="Fait transitionner la commande vers le statut « payée ». Réservé aux gestionnaires/admins.",
-        tags=["Commandes"],
-        request=None,
-        responses={
-            200: OpenApiResponse(description="Commande payée avec succès."),
-            400: OpenApiResponse(description="Transition impossible depuis le statut actuel."),
-            403: OpenApiResponse(description="Action réservée aux gestionnaires."),
-        },
-    )
-    @action(detail=True, methods=['post'])
-    def payer(self, request, pk=None):
-        return self._transition(request, pk, 'payer', 'payée')
+        if commande.statut in Commande.ORDRE_STATUTS:
+            index_actuel = Commande.ORDRE_STATUTS.index(commande.statut)
+        else:
+            index_actuel = 0
+        index_nouveau = Commande.ORDRE_STATUTS.index(nouveau_statut)
 
-    @extend_schema(
-        summary="Marquer une commande comme expédiée",
-        description="Fait transitionner la commande vers le statut « expédiée ». Réservé aux gestionnaires/admins.",
-        tags=["Commandes"],
-        request=None,
-        responses={
-            200: OpenApiResponse(description="Commande expédiée avec succès."),
-            400: OpenApiResponse(description="Transition impossible depuis le statut actuel."),
-            403: OpenApiResponse(description="Action réservée aux gestionnaires."),
-        },
-    )
-    @action(detail=True, methods=['post'])
-    def expedier(self, request, pk=None):
-        return self._transition(request, pk, 'expedier', 'expédiée')
+        if index_nouveau < index_actuel:
+            return Response(
+                {"success": False, "message": "Impossible de revenir à un statut précédent."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
-    @extend_schema(
-        summary="Marquer une commande comme livrée",
-        description="Fait transitionner la commande vers le statut « livrée ». Réservé aux gestionnaires/admins.",
-        tags=["Commandes"],
-        request=None,
-        responses={
-            200: OpenApiResponse(description="Commande livrée avec succès."),
-            400: OpenApiResponse(description="Transition impossible depuis le statut actuel."),
-            403: OpenApiResponse(description="Action réservée aux gestionnaires."),
-        },
-    )
-    @action(detail=True, methods=['post'])
-    def livrer(self, request, pk=None):
-        return self._transition(request, pk, 'livrer', 'livrée')
+        commande.statut = nouveau_statut
+        commande.save(update_fields=['statut', 'date_mise_a_jour'])
+
+        if nouveau_statut == Commande.Statut.EXPEDIEE and not hasattr(commande, 'transit'):
+            Transit.objects.create(
+                commande=commande,
+                statut_transit=Transit.StatutTransit.EN_PREPARATION,
+                date_en_preparation=timezone.now(),
+            )
+
+        return Response({
+            "success": True,
+            "message": "Statut de la commande mis à jour.",
+            "commande": CommandeDetailSerializer(commande).data,
+        })
 
     @extend_schema(
         summary="Annuler une commande",
-        description="Fait transitionner la commande vers le statut « annulée ». Réservé aux gestionnaires/admins.",
-        tags=["Commandes"],
-        request=None,
+        description="Annule la commande, quel que soit son statut actuel, sauf si déjà livrée ou déjà annulée. Réservé aux gestionnaires/admins.",
+        tags=["Commandes"], request=None,
         responses={
-            200: OpenApiResponse(description="Commande annulée avec succès."),
-            400: OpenApiResponse(description="Transition impossible depuis le statut actuel."),
-            403: OpenApiResponse(description="Action réservée aux gestionnaires."),
+            200: OpenApiResponse(description="Commande annulée."),
+            400: OpenApiResponse(description="Annulation impossible depuis le statut actuel."),
+            403: OpenApiResponse(description="Réservé aux gestionnaires."),
         },
     )
-    @action(detail=True, methods=['post'])
+    @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated, EstGestionnaireOuAdmin])
     def annuler(self, request, pk=None):
-        return self._transition(request, pk, 'annuler', 'annulée')
+        commande = self.get_object()
+        if commande.statut in (Commande.Statut.LIVREE, Commande.Statut.ANNULEE):
+            return Response(
+                {"success": False, "message": "Cette commande ne peut plus être annulée."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        commande.annuler()
+        return Response({"success": True, "message": "Commande annulée.", "commande": CommandeSerializer(commande).data})
+
+    @extend_schema(
+        summary="Renseigner le transport (gestionnaire)",
+        tags=["Commandes"], request=CommandeTransportUpdateSerializer,
+        responses={200: OpenApiResponse(description="Informations de transport mises à jour."), 403: OpenApiResponse(description="Réservé aux gestionnaires.")},
+    )
+    @action(detail=True, methods=['patch'], permission_classes=[IsAuthenticated, EstGestionnaireOuAdmin])
+    def transport(self, request, pk=None):
+        commande = self.get_object()
+        serializer = CommandeTransportUpdateSerializer(commande, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response({
+            "success": True,
+            "message": "Informations de transport mises à jour.",
+            "commande": CommandeDetailSerializer(commande).data,
+        })

@@ -156,15 +156,19 @@ class TransmettreDevisView(APIView):
         demande.save(update_fields=['statut', 'date_maj'])
 
         # Récap SANS commission — c'est un montant interne, jamais visible du client.
+       # Récap SANS commission — c'est un montant interne, jamais visible du client.
         recap_lignes = []
         total_client = 0
         for ligne in demande.devis.filter(statut=Devis.Statut.TRANSMIS):
             montant_ligne = ligne.quantite * float(ligne.prix_unitaire) + float(ligne.frais_transport)
             total_client += montant_ligne
-            recap_lignes.append(f"{ligne.produit} x{ligne.quantite} — {montant_ligne:.0f} FCFA")
+            recap_lignes.append(
+                f"{ligne.produit} x{ligne.quantite}\n"
+                f"  PU : {float(ligne.prix_unitaire):.0f} FCFA · Transport : {float(ligne.frais_transport):.0f} FCFA\n"
+                f"  Sous-total : {montant_ligne:.0f} FCFA"
+            )
 
-        contenu = "Votre devis est disponible :\n" + "\n".join(recap_lignes) + f"\n\nTotal : {total_client:.0f} FCFA"
-
+        contenu = "Votre devis est disponible :\n\n" + "\n\n".join(recap_lignes) + f"\n\nTotal : {total_client:.0f} FCFA"
         Message.objects.create(
             conversation=demande.conversation,
             auteur=request.user,
