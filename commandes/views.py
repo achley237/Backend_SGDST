@@ -12,6 +12,7 @@ from drf_spectacular.utils import (
 from .models import Commande
 from .serializers import CommandeSerializer, CommandeDetailSerializer, CommandeTransportUpdateSerializer
 from messagerie.permissions import EstGestionnaireOuAdmin
+from messagerie.models import Notification
 
 
 @extend_schema_view(
@@ -69,12 +70,6 @@ class CommandeViewSet(viewsets.ReadOnlyModelViewSet):
 
     @extend_schema(
         summary="Changer le statut (progression uniquement, gestionnaire)",
-        description=(
-            "Fait progresser le statut de la commande. Le retour en arrière est interdit : "
-            "on ne peut aller que vers un statut égal ou postérieur dans le cycle "
-            "Confirmée → Expédiée → Livrée. Une commande annulée ne peut plus être modifiée. "
-            "L'annulation se fait via l'action dédiée `annuler`."
-        ),
         tags=["Commandes"],
         request={"application/json": {"type": "object", "properties": {"statut": {"type": "string", "enum": ["confirmee", "expediee", "livree"]}}, "required": ["statut"]}},
         responses={
@@ -100,6 +95,8 @@ class CommandeViewSet(viewsets.ReadOnlyModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        statut_avant = commande.statut
+
         if commande.statut in Commande.ORDRE_STATUTS:
             index_actuel = Commande.ORDRE_STATUTS.index(commande.statut)
         else:
@@ -114,6 +111,21 @@ class CommandeViewSet(viewsets.ReadOnlyModelViewSet):
 
         commande.statut = nouveau_statut
         commande.save(update_fields=['statut', 'date_mise_a_jour'])
+
+        # Notification client explicite — uniquement si le statut a réellement changé.
+        if nouveau_statut != statut_avant:
+            messages_statut = {
+                Commande.Statut.EXPEDIEE: f"Votre commande {commande.reference} a été expédiée.",
+                Commande.Statut.LIVREE: f"Votre commande {commande.reference} a été livrée.",
+            }
+            texte = messages_statut.get(nouveau_statut)
+            if texte:
+                Notification.objects.create(
+                    destinataire=commande.client,
+                    type=Notification.Type.COMMANDE_STATUT,
+                    texte=texte,
+                    conversation=commande.demande.conversation,
+                )
 
         if nouveau_statut == Commande.Statut.EXPEDIEE and not hasattr(commande, 'transit'):
             Transit.objects.create(
@@ -130,7 +142,6 @@ class CommandeViewSet(viewsets.ReadOnlyModelViewSet):
 
     @extend_schema(
         summary="Annuler une commande",
-        description="Annule la commande, quel que soit son statut actuel, sauf si déjà livrée ou déjà annulée. Réservé aux gestionnaires/admins.",
         tags=["Commandes"], request=None,
         responses={
             200: OpenApiResponse(description="Commande annulée."),
@@ -147,6 +158,14 @@ class CommandeViewSet(viewsets.ReadOnlyModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         commande.annuler()
+
+        Notification.objects.create(
+            destinataire=commande.client,
+            type=Notification.Type.COMMANDE_STATUT,
+            texte=f"Votre commande {commande.reference} a été annulée.",
+            conversation=commande.demande.conversation,
+        )
+
         return Response({"success": True, "message": "Commande annulée.", "commande": CommandeSerializer(commande).data})
 
     @extend_schema(
@@ -157,9 +176,24 @@ class CommandeViewSet(viewsets.ReadOnlyModelViewSet):
     @action(detail=True, methods=['patch'], permission_classes=[IsAuthenticated, EstGestionnaireOuAdmin])
     def transport(self, request, pk=None):
         commande = self.get_object()
+        avait_deja_transport = bool(commande.moyen_transport)
+
         serializer = CommandeTransportUpdateSerializer(commande, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
+
+        if not avait_deja_transport and commande.moyen_transport:
+            Notification.objects.create(
+                destinataire=commande.client,
+                type=Notification.Type.COMMANDE_STATUT,
+                texte=(
+                    f"Le transport de votre commande {commande.reference} a été défini : "
+                    f"{commande.get_moyen_transport_display()}"
+                    + (f", délai estimé {commande.duree_estimee_jours} jours." if commande.duree_estimee_jours else ".")
+                ),
+                conversation=commande.demande.conversation,
+            )
+
         return Response({
             "success": True,
             "message": "Informations de transport mises à jour.",

@@ -19,8 +19,6 @@ from .utils import diffuser_conversation, notifier_utilisateur, notifier_gestion
 from users.models import Utilisateur
 
 
-from django.utils import timezone
-
 class ConversationViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = ConversationSerializer
     permission_classes = [IsAuthenticated]
@@ -39,7 +37,6 @@ class ConversationViewSet(viewsets.ReadOnlyModelViewSet):
 
     @action(detail=True, methods=['post'])
     def marquer_lu(self, request, pk=None):
-        """Marque comme lus tous les messages de l'AUTRE partie dans cette conversation."""
         conversation = self.get_object()
         qs = conversation.messages.filter(lu=False)
         if request.user.role == 'client':
@@ -49,15 +46,12 @@ class ConversationViewSet(viewsets.ReadOnlyModelViewSet):
         qs.update(lu=True)
         return Response({"success": True})
 
+
 class MessageViewSet(viewsets.ModelViewSet):
-    """
-    /api/messagerie/messages/?conversation=<id>   GET
-    /api/messagerie/messages/                      POST (texte)
-    """
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        qs = Message.objects.select_related('auteur', 'demande').order_by('date_envoi')
+        qs = Message.objects.select_related('auteur', 'demande', 'commande').order_by('date_envoi')
         conversation_id = self.request.query_params.get('conversation')
         if conversation_id:
             qs = qs.filter(conversation_id=conversation_id)
@@ -87,8 +81,8 @@ class MessageViewSet(viewsets.ModelViewSet):
 class MessageUploadView(APIView):
     """
     POST /api/messagerie/messages/upload/
-    multipart/form-data : conversation (id), fichier
-    Upload une image ou un fichier sur Cloudinary et crée le message correspondant.
+    multipart/form-data : conversation (id), fichier, commande (id, optionnel),
+                           est_bordereau (bool, optionnel — gestionnaire uniquement)
     """
     permission_classes = [IsAuthenticated]
     parser_classes = [MultiPartParser, FormParser]
@@ -105,12 +99,31 @@ class MessageUploadView(APIView):
 
         conversation = get_object_or_404(Conversation, pk=conversation_id)
 
-        # Un client ne peut uploader que dans SA propre conversation
         if request.user.role == Utilisateur.Role.CLIENT and conversation.client_id != request.user.id:
             return Response(
                 {"success": False, "message": "Cette conversation ne vous appartient pas."},
                 status=status.HTTP_403_FORBIDDEN,
             )
+
+        # ── Bordereau : réservé au gestionnaire/admin ──
+        est_bordereau = str(request.data.get('est_bordereau', 'false')).lower() in ('true', '1', 'on')
+        commande = None
+        if request.user.role == Utilisateur.Role.CLIENT:
+            est_bordereau = False
+        elif est_bordereau:
+            commande_id = request.data.get('commande')
+            if not commande_id:
+                return Response(
+                    {"success": False, "message": "Sélectionnez la commande associée au bordereau."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            from commandes.models import Commande
+            commande = get_object_or_404(Commande, pk=commande_id)
+            if commande.client_id != conversation.client_id:
+                return Response(
+                    {"success": False, "message": "Cette commande n'appartient pas à ce client."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
         est_image = (fichier.content_type or '').startswith('image/')
         type_message = Message.Type.IMAGE if est_image else Message.Type.FICHIER
@@ -122,12 +135,16 @@ class MessageUploadView(APIView):
         )
         url = resultat.get('secure_url')
 
+        contenu = f"Bordereau — {commande.reference}" if (est_bordereau and commande) else fichier.name
+
         message = Message.objects.create(
             conversation=conversation,
             auteur=request.user,
             type=type_message,
-            contenu=fichier.name,
+            contenu=contenu,
             fichier_url=url,
+            commande=commande,
+            est_bordereau=est_bordereau,
         )
 
         payload = MessageSerializer(message).data
@@ -146,12 +163,6 @@ class MessageUploadView(APIView):
 
 
 class DemandeViewSet(viewsets.ModelViewSet):
-    """
-    /api/messagerie/demandes/          GET (liste — Mon dossier) / POST (créer, client)
-    /api/messagerie/demandes/<id>/     GET / PATCH (modifier articles tant que modifiable)
-
-    Filtres (Gestionnaire/Admin) : ?client=<id>  ?statut=<statut>
-    """
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):

@@ -158,7 +158,6 @@ def generer_pdf_devis(demande) -> io.BytesIO:
     buffer.seek(0)
     return buffer
 
-
 def creer_commande_depuis_devis(demande) -> Commande:
     if hasattr(demande, 'commande'):
         return demande.commande
@@ -169,12 +168,11 @@ def creer_commande_depuis_devis(demande) -> Commande:
 
     Notification.objects.create(
         destinataire=demande.client,
-        type=Notification.Type.DEVIS_VALIDE,
-        texte=f"Votre commande {commande.reference} a été créée.",
+        type=Notification.Type.FACTURE_DISPONIBLE,
+        texte=f"Votre facture pour la demande #{demande.id} est disponible. La commande {commande.reference} a été créée.",
         conversation=demande.conversation,
     )
     return commande
-
 
 # ---------------------------------------------------------------------------
 # Décision du client sur un devis — HÉRITÉ, non utilisé par le flux actuel

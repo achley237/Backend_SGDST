@@ -3,10 +3,6 @@ from django.db import models
 
 
 class Conversation(models.Model):
-    """
-    Une conversation par client. Aucun gestionnaire assigné : n'importe quel
-    gestionnaire authentifié peut la consulter et y répondre (boîte partagée).
-    """
     client = models.OneToOneField(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
@@ -26,11 +22,6 @@ class Conversation(models.Model):
 
 
 class Demande(models.Model):
-    """
-    Une demande = un groupe d'articles soumis par le client dans la messagerie.
-    Reste modifiable (articles) tant qu'aucune ligne de devis n'a été transmise.
-    """
-
     class Statut(models.TextChoices):
         EN_ATTENTE   = 'en_attente',   'En attente'
         DEVIS_ENVOYE = 'devis_envoye', 'Devis envoyé'
@@ -59,7 +50,6 @@ class Demande(models.Model):
 
     @property
     def modifiable(self) -> bool:
-        """Le client peut encore modifier ses articles tant qu'aucun devis n'a été transmis."""
         return self.statut == self.Statut.EN_ATTENTE
 
     def __str__(self):
@@ -67,8 +57,6 @@ class Demande(models.Model):
 
 
 class ArticleDemande(models.Model):
-    """Une ligne d'article dans le formulaire multi-articles d'une demande."""
-
     demande = models.ForeignKey(
         Demande, on_delete=models.CASCADE, related_name='articles'
     )
@@ -89,8 +77,6 @@ class ArticleDemande(models.Model):
 
 
 class Message(models.Model):
-    """Un message dans la messagerie type WhatsApp entre client et gestionnaire(s)."""
-
     class Type(models.TextChoices):
         TEXTE   = 'texte',   'Texte'
         IMAGE   = 'image',   'Image'
@@ -112,6 +98,13 @@ class Message(models.Model):
         Demande, on_delete=models.SET_NULL, null=True, blank=True, related_name='messages'
     )
 
+    commande = models.ForeignKey(
+        'commandes.Commande', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='documents_messages',
+        help_text="Renseigné uniquement si ce fichier est marqué comme bordereau de commande.",
+    )
+    est_bordereau = models.BooleanField(default=False)
+
     date_envoi = models.DateTimeField(auto_now_add=True)
     lu = models.BooleanField(default=False)
 
@@ -128,10 +121,13 @@ class Notification(models.Model):
     """Notification poussée à un utilisateur (client ou gestionnaire)."""
 
     class Type(models.TextChoices):
-        NOUVELLE_DEMANDE = 'nouvelle_demande', 'Nouvelle demande'
-        NOUVEAU_MESSAGE  = 'nouveau_message',  'Nouveau message'
-        DEVIS_RECU       = 'devis_recu',       'Devis reçu'
-        DEVIS_VALIDE     = 'devis_valide',     'Devis validé'
+        NOUVELLE_DEMANDE   = 'nouvelle_demande',   'Nouvelle demande'
+        NOUVEAU_MESSAGE    = 'nouveau_message',    'Nouveau message'
+        DEVIS_RECU         = 'devis_recu',         'Devis reçu'
+        DEVIS_VALIDE       = 'devis_valide',       'Devis validé'
+        FACTURE_DISPONIBLE = 'facture_disponible', 'Facture disponible'
+        COMMANDE_STATUT    = 'commande_statut',    'Statut de commande mis à jour'
+        TRANSIT_MAJ        = 'transit_maj',        'Mise à jour du transit'
 
     destinataire = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='notifications'

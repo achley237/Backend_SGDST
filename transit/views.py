@@ -9,12 +9,19 @@ from .models import Transit, MouvementTransit
 from .serializers import TransitSerializer, TransitUpdateSerializer, MouvementTransitCreateSerializer
 from commandes.models import Commande
 from messagerie.permissions import EstGestionnaireOuAdmin
+from messagerie.models import Notification
 
 STATUT_DATE_FIELD = {
     Transit.StatutTransit.EN_PREPARATION: 'date_en_preparation',
     Transit.StatutTransit.EN_TRANSIT: 'date_en_transit',
     Transit.StatutTransit.ARRIVE: 'date_arrive',
     Transit.StatutTransit.DISPONIBLE: 'date_disponible',
+}
+
+MESSAGES_STATUT_TRANSIT = {
+    Transit.StatutTransit.EN_TRANSIT: "Votre colis ({ref}) est désormais en transit.",
+    Transit.StatutTransit.ARRIVE: "Votre colis ({ref}) est arrivé à destination.",
+    Transit.StatutTransit.DISPONIBLE: "Votre colis ({ref}) est disponible.",
 }
 
 
@@ -48,9 +55,6 @@ class TransitViewSet(viewsets.ReadOnlyModelViewSet):
 
     @staticmethod
     def _invalider_cache_mouvements(transit):
-        """Évite de renvoyer une liste de mouvements périmée (mise en cache par prefetch_related
-        dans get_queryset AVANT l'ajout d'un nouveau mouvement) — sans ça, le nouveau mouvement
-        n'apparaît qu'après un rechargement complet de la page."""
         if hasattr(transit, '_prefetched_objects_cache'):
             transit._prefetched_objects_cache.pop('mouvements', None)
 
@@ -73,11 +77,23 @@ class TransitViewSet(viewsets.ReadOnlyModelViewSet):
         if nouveau_statut not in Transit.StatutTransit.values:
             return Response({"success": False, "message": "Statut invalide."}, status=status.HTTP_400_BAD_REQUEST)
 
+        statut_avant = transit.statut_transit
+
         transit.statut_transit = nouveau_statut
         champ_date = STATUT_DATE_FIELD.get(nouveau_statut)
         if champ_date and getattr(transit, champ_date) is None:
             setattr(transit, champ_date, timezone.now())
         transit.save()
+
+        if nouveau_statut != statut_avant:
+            gabarit = MESSAGES_STATUT_TRANSIT.get(nouveau_statut)
+            if gabarit:
+                Notification.objects.create(
+                    destinataire=transit.commande.client,
+                    type=Notification.Type.TRANSIT_MAJ,
+                    texte=gabarit.format(ref=transit.commande.reference),
+                    conversation=transit.commande.demande.conversation,
+                )
 
         if nouveau_statut == Transit.StatutTransit.DISPONIBLE and transit.commande.statut != Commande.Statut.LIVREE:
             transit.commande.statut = Commande.Statut.LIVREE
@@ -93,9 +109,19 @@ class TransitViewSet(viewsets.ReadOnlyModelViewSet):
         transit = self.get_object()
         serializer = MouvementTransitCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        MouvementTransit.objects.create(transit=transit, **serializer.validated_data)
+        mouvement = MouvementTransit.objects.create(transit=transit, **serializer.validated_data)
 
         self._invalider_cache_mouvements(transit)
+
+        texte = f"Nouveau mouvement pour votre colis ({transit.commande.reference}) : {mouvement.description}"
+        if mouvement.lieu:
+            texte += f" — {mouvement.lieu}"
+        Notification.objects.create(
+            destinataire=transit.commande.client,
+            type=Notification.Type.TRANSIT_MAJ,
+            texte=texte,
+            conversation=transit.commande.demande.conversation,
+        )
 
         return Response({
             "success": True, "message": "Mouvement ajouté.",

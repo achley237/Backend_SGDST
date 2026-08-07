@@ -21,8 +21,8 @@ urlpatterns = [
     path('api/messagerie/', include('messagerie.urls')),
     path('api/devis/',      include('devis.urls')),
     path('api/commandes/',  include('commandes.urls')),
-   path('api/transit/', include('transit.urls')),
-    # path('api/documents/', include('documents.urls')),
+    path('api/transit/', include('transit.urls')),
+    path('api/documents/', include('documents.urls')),
 
     # ── Alias explicite attendu par le frontend ────────────────────
     path('api/client/mon-dossier/', MonDossierView.as_view(), name='client-mon-dossier'),

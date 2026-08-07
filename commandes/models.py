@@ -24,7 +24,6 @@ class Commande(models.Model):
     class MoyenTransport(models.TextChoices):
         MARITIME = 'maritime', 'Maritime'
         AERIEN   = 'aerien',   'Aérien'
-        ROUTIER  = 'routier',  'Routier'
         EXPRESS  = 'express',  'Express'
 
     client = models.ForeignKey(

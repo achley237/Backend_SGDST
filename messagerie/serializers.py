@@ -23,16 +23,6 @@ class DemandeSerializer(serializers.ModelSerializer):
 
 
 class DemandeCreateSerializer(serializers.ModelSerializer):
-    """
-    Le client crée une demande avec un ou plusieurs articles en une seule requête.
-    Payload attendu :
-    {
-      "articles": [
-        {"nom_article": "T-shirt", "quantite": 50, "description": "...", "couleur": "Rouge"},
-        {"nom_article": "Casquette", "quantite": 20, "description": "...", "couleur": "Noir"}
-      ]
-    }
-    """
     articles = ArticleDemandeSerializer(many=True)
 
     class Meta:
@@ -59,10 +49,6 @@ class DemandeCreateSerializer(serializers.ModelSerializer):
 
 
 class DemandeUpdateSerializer(serializers.ModelSerializer):
-    """
-    Mise à jour des articles d'une demande encore modifiable (statut EN_ATTENTE).
-    Remplace intégralement la liste des articles fournie.
-    """
     articles = ArticleDemandeSerializer(many=True)
 
     class Meta:
@@ -86,15 +72,20 @@ class MessageSerializer(serializers.ModelSerializer):
     auteur_nom = serializers.CharField(source='auteur.nom_complet', read_only=True)
     auteur_role = serializers.CharField(source='auteur.role', read_only=True)
     demande_detail = DemandeSerializer(source='demande', read_only=True)
+    commande_reference = serializers.SerializerMethodField()
 
     class Meta:
         model = Message
         fields = [
             'id', 'conversation', 'auteur', 'auteur_nom', 'auteur_role',
             'type', 'contenu', 'fichier_url', 'demande', 'demande_detail',
+            'commande', 'commande_reference', 'est_bordereau',
             'date_envoi', 'lu',
         ]
         read_only_fields = ['auteur']
+
+    def get_commande_reference(self, obj):
+        return obj.commande.reference if obj.commande_id else None
 
 
 class MessageCreateSerializer(serializers.ModelSerializer):
@@ -138,6 +129,7 @@ class ConversationSerializer(serializers.ModelSerializer):
             qs = qs.filter(auteur__role='client')
 
         return qs.count()
+
 
 class NotificationSerializer(serializers.ModelSerializer):
     type_libelle = serializers.CharField(source='get_type_display', read_only=True)
