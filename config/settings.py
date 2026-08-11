@@ -46,6 +46,7 @@ INSTALLED_APPS = [
     'commandes',
     'transit',
     'documents',
+    'rapports',
 ]
 
 MIDDLEWARE = [

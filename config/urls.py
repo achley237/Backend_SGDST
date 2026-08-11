@@ -23,6 +23,7 @@ urlpatterns = [
     path('api/commandes/',  include('commandes.urls')),
     path('api/transit/', include('transit.urls')),
     path('api/documents/', include('documents.urls')),
+    path('api/rapports/', include('rapports.urls')),
 
     # ── Alias explicite attendu par le frontend ────────────────────
     path('api/client/mon-dossier/', MonDossierView.as_view(), name='client-mon-dossier'),
