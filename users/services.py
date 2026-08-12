@@ -73,6 +73,6 @@ def url_redirection_par_role(role: str) -> str:
     routes = {
         Utilisateur.Role.ADMIN:        '/admin/tableau-de-bord',
         Utilisateur.Role.GESTIONNAIRE: '/admin/tableau-de-bord',
-        Utilisateur.Role.CLIENT:       '/client/mon-dossier',
+        Utilisateur.Role.CLIENT:       '/client/tableau-de-bord',
     }
     return routes.get(role, '/connexion')

@@ -7,7 +7,6 @@ from rest_framework.permissions import IsAuthenticated
 
 from .models import Transit, MouvementTransit
 from .serializers import TransitSerializer, TransitUpdateSerializer, MouvementTransitCreateSerializer
-from commandes.models import Commande
 from messagerie.permissions import EstGestionnaireOuAdmin
 from messagerie.models import Notification
 
@@ -95,9 +94,10 @@ class TransitViewSet(viewsets.ReadOnlyModelViewSet):
                     conversation=transit.commande.demande.conversation,
                 )
 
-        if nouveau_statut == Transit.StatutTransit.DISPONIBLE and transit.commande.statut != Commande.Statut.LIVREE:
-            transit.commande.statut = Commande.Statut.LIVREE
-            transit.commande.save(update_fields=['statut', 'date_mise_a_jour'])
+        # ⚠️ Synchronisation automatique retirée : "Disponible" signifie que le colis
+        # est arrivé au bureau, pas qu'il a été remis au client. Le passage à "Livrée"
+        # doit désormais être déclenché manuellement par le gestionnaire, via l'action
+        # changer_statut de CommandeViewSet, au même titre que les autres statuts.
 
         return Response({
             "success": True, "message": "Statut du transit mis à jour.",
